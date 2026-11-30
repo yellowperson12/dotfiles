@@ -1,10 +1,4 @@
 # REVIEW
-# Rlwrap
-alias rlsbcl='rlwrap sbcl --noinform'
-alias rlguile='rlwrap guile'
-
-# alias ed='rlwrap ed -E -p "* "'
-
 # Vidir
 alias vidir='VISUAL=nvim vidir'
 #-----------------------------------------------------

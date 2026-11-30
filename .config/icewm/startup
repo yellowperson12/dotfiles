@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 
+# IceWM | startup
+# Inicialização da sessão X11. Ordem e comandos originais preservados.
+
+# --- Compatibilidade Java e notificações ---
 wmname LG3D
 pgrep -x dunst || dunst &
-~/.fehbg &
+
+# --- Papel de parede, área de transferência e temperatura de cor ---
+~/.fehbg
+copyq &
 xsct 4500 0.8
+
+# --- Áudio, compositor e proteção de tela ---
 pactl set-sink-volume @DEFAULT_SINK@ 100%
 pgrep -x picom || picom &
 pgrep -x xscreensaver || xscreensaver --no-splash &
+
+# --- Recursos X11, ambiente D-Bus e chaveiro ---
 xrdb ~/.Xresources
+dbus-update-activation-environment --all &
+gnome-keyring-daemon --start --components=secrets
