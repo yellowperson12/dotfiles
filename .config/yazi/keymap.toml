@@ -1,0 +1,19 @@
+# Atalhos adicionados; o restante continua nativo.
+[mgr]
+prepend_keymap = [
+    { on = "l", run = "plugin smart-enter", desc = "Entrar ou abrir" },
+    { on = "p", run = "plugin smart-paste", desc = "Colar no diretorio sob cursor" },
+    { on = "F", run = "plugin smart-filter", desc = "Filtro inteligente" },
+    { on = "T", run = "plugin toggle-pane max-preview", desc = "Maximizar ou restaurar preview" },
+    { on = "M", run = "plugin mount", desc = "Montar, desmontar ou ejetar" },
+    { on = ["c", "m"], run = "plugin chmod", desc = "Alterar permissoes" },
+    { on = ["c", "f"], run = "plugin diff", desc = "Copiar diff de selecionado e sob cursor" },
+    { on = ["c", "D"], run = 'shell --block -- bash "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/helpers/diff.sh" %s', desc = "Comparar dois arquivos no Neovim" },
+    { on = ["c", "a"], run = 'shell --block -- bash "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/helpers/archive.sh" %s', desc = "Compactar ZIP ou 7z" },
+    { on = ["c", "i"], run = 'shell --block -- bash "${YAZI_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/yazi}/helpers/info.sh" %h', desc = "Metadados detalhados" },
+    { on = ["g", "o"], run = 'shell --orphan -- pcmanfm .', desc = "Abrir diretorio atual no PCManFM" },
+    { on = ["g", "c"], run = "cd ~/.config", desc = "Configuracoes" },
+    { on = ["g", "e"], run = "cd /etc", desc = "Configuracoes do sistema" },
+    { on = ["g", "u"], run = "cd /usr", desc = "Programas" },
+    { on = ["g", "v"], run = "cd /var", desc = "Dados variaveis" },
+]

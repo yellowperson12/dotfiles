@@ -3,9 +3,78 @@
 
 * =init.el= contents
 
+Load the generated Lisp directly when it is up to date. Org Babel is
+needed only to rebuild the configuration when the source changes or the
+cache is missing. Other packages or Custom may still load Org independently.
+Delete =config.el= to force regeneration. Do not edit the generated file.
+
 #+begin_example
-(org-babel-load-file
-  (expand-file-name "config.org" user-emacs-directory))
+;;; init.el -*- lexical-binding: t; -*-
+
+;; Load the generated Lisp directly unless the Org source has changed.
+(let ((org-file (locate-user-emacs-file "config.org"))
+      (el-file (locate-user-emacs-file "config.el")))
+  (unless (file-readable-p org-file)
+    (error "Missing or unreadable configuration source: %s" org-file))
+  (if (and (file-readable-p el-file)
+           (not (file-newer-than-file-p org-file el-file)))
+      ;; Load this exact source file, not a potentially stale .elc file.
+      (load el-file nil 'nomessage t)
+    (require 'org)
+    (org-babel-load-file org-file)))
+
+(put 'narrow-to-region 'disabled nil)
+#+end_example
+
+* =early-init.el= contents
+
+Prepare frame parameters before the graphical frame is created. Allow
+more allocation during startup and restore the previous GC settings in
+=after-init-hook=. Enable Package Quickstart before package activation,
+and use native compilation if available. Startup statistics appear in
+=*Messages*=; compare several runs under equivalent conditions.
+
+#+begin_example
+;;; early-init.el -*- lexical-binding: t; -*-
+
+;; Prepare the initial frame without unnecessary resizing.
+(setq frame-inhibit-implied-resize t)
+
+;; Set frame parameters before GUI initialization.
+(push '(menu-bar-lines . 0) default-frame-alist)
+(push '(tool-bar-lines . 0) default-frame-alist)
+(push '(vertical-scroll-bars . nil) default-frame-alist)
+
+;; Allow more allocation during startup, then restore the previous GC settings.
+(let ((original-threshold gc-cons-threshold)
+      (original-percentage gc-cons-percentage))
+  (setq gc-cons-threshold (max original-threshold (* 64 1024 1024))
+        gc-cons-percentage (max original-percentage 0.6))
+  (add-hook 'after-init-hook
+            (lambda ()
+              (setq gc-cons-threshold original-threshold
+                    gc-cons-percentage original-percentage))))
+
+;; Keep automatic package activation and enable its precomputed cache.
+(setq package-quickstart t)
+
+;; Use the native compiler when this Emacs build supports it.
+;; Package installation and JIT compilation may use extra CPU temporarily.
+(defvar my/native-comp-available
+  (and (fboundp 'native-comp-available-p)
+       (native-comp-available-p))
+  "Whether this Emacs build can compile Lisp to native code.")
+(when my/native-comp-available
+  (setq native-comp-jit-compilation t
+        package-native-compile t))
+
+(defun my/display-startup-time ()
+  "Report initialization time, GC count and native compiler availability."
+  (message "Emacs initialized in %s; GC: %d; native compilation: %s"
+           (emacs-init-time) gcs-done
+           (if my/native-comp-available "available" "unavailable")))
+
+(add-hook 'emacs-startup-hook #'my/display-startup-time)
 #+end_example
 
 * General settings
@@ -13,32 +82,30 @@
 ** Interface configuration
 
 #+begin_src emacs-lisp
+  ;;; -*- lexical-binding: t; -*-
+
   (setq inhibit-startup-message t)
   (setq-default indent-tabs-mode nil)
   ;;(set-fringe-mode 10)
 
-  (menu-bar-mode -1)
-  (tool-bar-mode -1)
-  (scroll-bar-mode -1)
+  ;; Menu bar, tool bar and scroll bars are configured in early-init.el.
   (tooltip-mode -1)
   (electric-indent-mode -1)
 
   (setq tab-bar-new-tab-choice "*scratch*")
   (setq dired-kill-when-opening-new-dired-buffer t)
-  (setq vc-follow-synlinks t)
+  (setq vc-follow-symlinks t)
 
   (recentf-mode 1)
   (savehist-mode 1)
 
   (column-number-mode 1)
-  (delete-selection-mode t)
-  (global-auto-revert-mode t)
-  (global-visual-line-mode t)
+  (delete-selection-mode 1)
+  (global-auto-revert-mode 1)
+  (global-visual-line-mode 1)
   ;; (global-hl-line-mode 1)
 
-  (which-key-mode)
-
-  (fset 'yes-or-no-p 'y-or-n-p)
+  (setq use-short-answers t)
 
   ;; (when (display-graphic-p)
   ;;   (set-frame-parameter nil 'undecorated t))
@@ -66,22 +133,48 @@
 
 ** Eldoc
 
-#+begin_src elisp
+Display automatic documentation in the echo area only, on a single line.
+Full documentation remains available through explicit help commands.
+
+#+begin_src emacs-lisp
   (with-eval-after-load 'eldoc
-    (setq eldoc-echo-area-prefer-doc-buffer nil) ; never use *eldoc*
-    (setq eldoc-echo-area-use-multiline-p nil) ; dont open buffer (use echo area)
-    (setq eldoc-echo-area-display-truncation-message nil)
-    (setq eldoc-echo-area-prefer-doc-buffer nil))
+    (setq eldoc-display-functions '(eldoc-display-in-echo-area)
+          eldoc-echo-area-use-multiline-p nil
+          eldoc-echo-area-display-truncation-message nil))
 #+end_src
 
 * System
 
-** Backup
+** Backup and auto-save
+
+Keep numbered backups and auto-save files in separate private directories
+inside =user-emacs-directory=. Auto-save session lists are stored alongside
+auto-save files. Backups also cover files under version control, subject to
+Emacs' normal backup eligibility rules.
 
 #+begin_src emacs-lisp
-  (setq auto-save-default nil
-        backup-inhibited t)
+  (let ((backup-dir (locate-user-emacs-file "backups/"))
+        (auto-save-dir (locate-user-emacs-file "auto-save/")))
+    (dolist (dir (list backup-dir auto-save-dir))
+      (unless (file-directory-p dir)
+        (make-directory dir t)
+        (set-file-modes dir #o700)))
+    (setq backup-directory-alist `(("." . ,backup-dir))
+          auto-save-file-name-transforms `((".*" ,auto-save-dir t))
+          auto-save-list-file-prefix (expand-file-name ".saves-" auto-save-dir)
+          make-backup-files t
+          vc-make-backup-files t
+          backup-by-copying t
+          version-control t
+          kept-new-versions 5
+          kept-old-versions 2
+          delete-old-versions t
+          auto-save-default t))
 #+end_src
+
+Use =M-x recover-file= or =M-x recover-session= to recover unsaved edits.
+Exclude these directories from version control because they may contain
+private file contents.
 
 ** Custom settings
 
@@ -92,7 +185,7 @@
 
 * Fonts
 
-#+begin_src elisp
+#+begin_src emacs-lisp
   (set-face-attribute 'default nil :font "DejaVu Sans Mono-8")
 #+end_src
 
@@ -115,7 +208,7 @@ Disable all active themes and load a new THEME
 
 ** my/toggle-alpha-background
 
-Adjust the transparency current frame's background using alpha-background. If called with a numeric prefix (C-u), prompts for a value (0-100). Otherwise, cycles through the values: 100 (opaque), 85 and 70.
+Adjust the transparency of the current frame's background using alpha-background. If called with a numeric prefix (C-u), prompts for a value (0-100). Otherwise, cycles through the values: 100 (opaque), 85 and 70.
 
 #+begin_src emacs-lisp
   (defun my/toggle-alpha-background (&optional arg)
@@ -130,7 +223,7 @@ Adjust the transparency current frame's background using alpha-background. If ca
               (let ((val (read-number "Background opacity value (0-100): " current)))
                 (if (and (>= val 0) (<= val 100))
                     val
-                  (error "The value must be between 0 e 100"))))
+                  (error "The value must be between 0 and 100"))))
              (t
               (pcase current
                 (100 85)
@@ -152,15 +245,24 @@ Adjust the transparency current frame's background using alpha-background. If ca
   (require 'package)
   (setq package-archives '(("melpa" . "https://melpa.org/packages/")
                            ("elpa" . "https://elpa.gnu.org/packages/")))
-  (package-initialize)
-  (unless package-archive-contents
-    (package-refresh-contents))
+  ;; Emacs activates installed packages before loading init.el.
+  ;; use-package refreshes package metadata when installation requires it.
+  ;; Build the quickstart cache once if it does not yet exist.
+  (when (and package-quickstart
+             (not (file-readable-p package-quickstart-file)))
+    (package-quickstart-refresh))
 #+end_src
+
+Run =M-x package-quickstart-refresh= after manually changing package
+activation settings or if the quickstart cache becomes stale. It is a
+generated file, not part of the literate configuration.
 
 ** Use-package configuration
 
 #+begin_src emacs-lisp
   (unless (package-installed-p 'use-package)
+    (unless package-archive-contents
+      (package-refresh-contents))
     (package-install 'use-package))
   (require 'use-package)
   (setq use-package-always-ensure t)
@@ -168,10 +270,19 @@ Adjust the transparency current frame's background using alpha-background. If ca
 
 * Packages
 
+** Which-key
+
+#+begin_src emacs-lisp
+  (use-package which-key
+    :config
+    (which-key-mode 1))
+#+end_src
+
 ** Evil Mode
 
 #+begin_src emacs-lisp
   (use-package evil
+    :commands evil-mode
     :init
     (setq evil-want-integration t
           evil-want-keybinding nil
@@ -186,7 +297,7 @@ Adjust the transparency current frame's background using alpha-background. If ca
     (evil-collection-init))
 
   (use-package evil-terminal-cursor-changer
-    :ensure t
+    :after evil
     :config
     (unless (display-graphic-p)
       (evil-terminal-cursor-changer-activate)))
@@ -202,25 +313,28 @@ Dependencies for compiling.
 
 #+begin_src emacs-lisp
   (use-package vterm
-    :defer 2
+    :commands vterm
+    :init
+    (setq shell-file-name "/bin/bash")
+    :custom
+    (vterm-max-scrollback 5000)
     :config
-    (setq shell-file-name "/bin/bash"
-          vterm-max-scrollback 5000))
-
-  (use-package vterm-toggle
-    :after vterm
-    :config
-    (setq vterm-toggle-fullscreen-p nil)
-    (setq vterm-toggle-scope 'project)
     (add-to-list 'display-buffer-alist
                  '((lambda (buffer-or-name _)
-                     (let ((buffer (get-buffer buffer-or-name)))
+                     (when-let ((buffer (get-buffer buffer-or-name)))
                        (with-current-buffer buffer
-                         (or (equal major-mode 'vterm-mode)
-                             (string-prefix-p vterm-buffer-name (buffer-name buffer))))))
+                         (or (derived-mode-p 'vterm-mode)
+                             (string-prefix-p vterm-buffer-name
+                                              (buffer-name buffer))))))
                    (display-buffer-reuse-window display-buffer-at-bottom)
                    (reusable-frames . visible)
                    (window-height . 0.3))))
+
+  (use-package vterm-toggle
+    :commands (vterm-toggle vterm-toggle-cd)
+    :init
+    (setq vterm-toggle-fullscreen-p nil
+          vterm-toggle-scope 'project))
 #+end_src
 
 ** Vertico
@@ -236,7 +350,7 @@ Dependencies for compiling.
     :custom
     (vertico-cycle t)
     :init
-    (vertico-mode))
+    (vertico-mode 1))
 #+end_src
 
 ** Magit
@@ -268,7 +382,7 @@ q (exit status)
 
 #+begin_src emacs-lisp
   (use-package magit
-    :defer 2
+    :bind ("C-x g" . magit-status)
     :custom
     (magit-display-buffer-function #'magit-display-buffer-same-window-except-diff-v1))
 #+end_src
@@ -277,15 +391,13 @@ q (exit status)
 
 #+begin_src emacs-lisp
   (use-package treemacs
-    :ensure t
-    :defer t
-    :bind (("C-\\" . 'treemacs))
+    :bind ("C-\\" . treemacs)
     :config
     ;; Visual adjustments
     (setq treemacs-width 33
           treemacs-indentation 2
           treemacs-position 'right
-  	;; Use ‘M-x treemacs-select-window’ to bring the window into focus
+          ;; Use `M-x treemacs-select-window' to bring the window into focus
           treemacs-is-never-other-window t
           treemacs-show-hidden-files t)
     ;; Enable icons (if you have compatible fonts)
@@ -300,22 +412,6 @@ Basic actions (in the Treemacs window):
 - =C-c C-p a= :: includes a project on the desktop.
 - =C-c C-p d= :: remove the project from the desktop.
 
-#+begin_src emacs-lisp
-  ;; (use-package lsp-treemacs
-  ;;   :after (lsp-mode treemacs)
-  ;;   :ensure t
-  ;;   :config
-  ;;   ;; Opções adicionais (customizáveis)
-  ;;   (setq lsp-treemacs-error-list-current-project t)
-  ;;   (setq lsp-treemacs-sync-mode t))
-#+end_src
-
-Add some interesting links:
-
-- Errors: =M-x lsp-treemacs-errors-list=
-- Symbols: =M-x lsp-treemacs-symbols=
-- References: =M-x lsp-treemacs-references=
-
 ** Marginalia
 
 Additional information on selections.
@@ -324,33 +420,85 @@ Additional information on selections.
   (use-package marginalia
     :after vertico
     :init
-    (marginalia-mode))
+    (marginalia-mode 1))
 #+end_src
 
 ** Orderless
 
-/fuzzy/ buffer in the minibuffer.
+Match multiple components in any order. Use partial completion for file
+paths so that directory components can be abbreviated.
 
 #+begin_src emacs-lisp
   (use-package orderless
-    :config
-    (setq completion-styles '(orderless basic)))
+    :custom
+    (completion-styles '(orderless basic))
+    (completion-category-defaults nil)
+    (completion-category-overrides
+     '((file (styles partial-completion)))))
 #+end_src
 
 ** Consult
 
-Useful functions:
+Useful functions and keybindings:
 
-- consult-buffer :: circulate between open buffers.
-- consult-find :: recursive files search.
-- consult-grep :: recursive grep.
-- consult-line :: search between buffer lines.
-- consult-outline :: search among headers (/outline/).
+| Key     | Command                     | Action                          |
+|---------+-----------------------------+---------------------------------|
+| C-x b   | consult-buffer              | Switch buffers and recent files |
+| C-x 4 b | consult-buffer-other-window | Switch in another window        |
+| M-y     | consult-yank-pop            | Browse the kill ring            |
+| M-s l   | consult-line                | Search buffer lines             |
+| M-s L   | consult-line-multi          | Search multiple buffers         |
+| M-s r   | consult-ripgrep             | Search file contents with rg    |
+| M-s g   | consult-grep                | Search file contents with grep  |
+| M-s f   | consult-find                | Find files recursively          |
+| M-g g   | consult-goto-line           | Go to a line                    |
+| M-g i   | consult-imenu               | Navigate buffer symbols         |
+| M-g I   | consult-imenu-multi         | Navigate symbols across buffers |
+| M-g o   | consult-outline             | Navigate headings               |
+| M-g m   | consult-mark                | Browse local marks              |
+| M-g k   | consult-global-mark         | Browse global marks             |
+| M-g e   | consult-compile-error       | Navigate compilation errors     |
+
+Install =ripgrep= to use =consult-ripgrep=. Keep =C-s= and =C-r= for
+native Isearch and preserve Visual Replace integration.
 
 #+begin_src emacs-lisp
   (use-package consult
-    :bind (:map global-map
-                ("C-x b" . consult-buffer)))
+    :bind (("C-x b" . consult-buffer)
+           ("C-x 4 b" . consult-buffer-other-window)
+           ("M-y" . consult-yank-pop)
+           ("M-s l" . consult-line)
+           ("M-s L" . consult-line-multi)
+           ("M-s r" . consult-ripgrep)
+           ("M-s g" . consult-grep)
+           ("M-s f" . consult-find)
+           ("M-g g" . consult-goto-line)
+           ("M-g i" . consult-imenu)
+           ("M-g I" . consult-imenu-multi)
+           ("M-g o" . consult-outline)
+           ("M-g m" . consult-mark)
+           ("M-g k" . consult-global-mark)
+           ("M-g e" . consult-compile-error)))
+#+end_src
+
+** Embark
+
+Contextual actions on completion candidates and objects at point.
+
+- =C-.= :: choose an action (=embark-act=).
+- =C-;= :: run the default contextual action (=embark-dwim=).
+- =C-h B= :: browse available keybindings (=embark-bindings=).
+
+#+begin_src emacs-lisp
+  (use-package embark
+    :bind (("C-." . embark-act)
+           ("C-;" . embark-dwim)
+           ("C-h B" . embark-bindings)))
+
+  (use-package embark-consult
+    :after (embark consult)
+    :demand t
+    :hook (embark-collect-mode . consult-preview-at-point-mode))
 #+end_src
 
 ** Diminish
@@ -364,31 +512,72 @@ Useful functions:
   (diminish 'evil-collection-unimpaired-mode "")
 #+end_src
 
-** Company
+** Corfu
+
+In-buffer completion using the native Emacs completion API (CAPF).
+Keep automatic completion, a two-character prefix, numbered candidates
+and RET to accept. Use a 0.2 second idle delay to reduce repeated queries
+while typing, including requests to language servers.
+TAB is left to the underlying major mode. Corfu supports Orderless and
+uses the completion functions supplied by Eglot and major modes.
 
 #+begin_src emacs-lisp
-  (use-package company
-    :defer 2
+  (use-package corfu
     :diminish
-    :config
-    (global-company-mode 1)
     :custom
-    (company-begin-commands '(self-insert-command))
-    (company-idle-delay 0.1)
-    (company-minimum-prefix-length 2)
-    (company-show-numbers t)
-    (company-tooltip-align-annotations t)
-    (company-require-match nil)
-    :bind
-    (:map company-active-map
-          ("TAB" . nil)
-          ("<tab>" . nil)
-          ("RET" . company-complete-selection)))
-
-  (use-package company-box
-    :diminish
-    :hook (company-mode . company-box-mode))
+    (corfu-auto t)
+    (corfu-auto-delay 0.2)
+    (corfu-auto-prefix 2)
+    :bind (:map corfu-map
+                ("TAB" . nil)
+                ("<tab>" . nil)
+                ("RET" . corfu-insert))
+    :init
+    (global-corfu-mode 1)
+    :config
+    (require 'corfu-indexed)
+    (corfu-indexed-mode 1))
 #+end_src
+
+- =M-TAB= :: request completion manually (completion-at-point).
+- =M-n= / =M-p= :: move to the next / previous candidate.
+- =RET= :: insert the selected candidate.
+- =C-g= :: dismiss the popup.
+- =M-SPC= :: insert an Orderless component separator in the popup.
+- A numeric prefix followed by =RET= selects an indexed candidate.
+
+Corfu uses graphical child frames; terminal support depends on the Emacs
+version. In older terminal builds the native completion interface remains
+available. Automatic completion is enabled for the same convenience as
+Company; avoid using it with untrusted source files.
+
+** Cape
+
+Completion At Point Extensions provide additional completion sources.
+Keep file completion as a global fallback so language-specific functions
+have priority. Add Elisp block completion only in Org buffers. Word
+completion across buffers remains available on demand, avoiding automatic
+buffer scans while typing. Major modes with an exclusive local CAPF list
+may not use global fallbacks; the explicit commands remain available.
+
+#+begin_src emacs-lisp
+  (use-package cape
+    :bind (("C-c p f" . cape-file)
+           ("C-c p d" . cape-dabbrev)
+           ("C-c p e" . cape-elisp-block))
+    :init
+    (add-hook 'completion-at-point-functions #'cape-file 90)
+    (defun my/cape-org-setup ()
+      "Add Elisp block completion locally in Org buffers."
+      (add-hook 'completion-at-point-functions #'cape-elisp-block 90 t))
+    (add-hook 'org-mode-hook #'my/cape-org-setup))
+#+end_src
+
+| Key     | Command          | Action                              |
+|---------+------------------+-------------------------------------|
+| C-c p f | cape-file        | Complete a file path                |
+| C-c p d | cape-dabbrev     | Complete words on demand            |
+| C-c p e | cape-elisp-block | Complete Elisp in Org source blocks |
 
 ** Languages
 
@@ -396,18 +585,17 @@ Useful functions:
 
 #+begin_src emacs-lisp
   (use-package web-mode
-    :mode ("\\.phtml\\.tpl\\.html\\.twig\\.html?\\'" . web-mode))
+    :mode "\\.\\(phtml\\|tpl\\|html?\\|twig\\)\\'")
 #+end_src
 
 *** Markdown
 
-To use =pandoc= as command, It must be installed on the system.
+To use =pandoc= as a command, it must be installed on the system.
 
 #+begin_src emacs-lisp
   (use-package markdown-mode
     :commands (markdown-mode gfm-mode)
-    :mode (("README\\.md\\'" . gfm-mode)
-           ("\\.md\\'" . gfm-mode)
+    :mode (("\\.md\\'" . gfm-mode)
            ("\\.markdown\\'" . markdown-mode))
     :init (setq markdown-command "pandoc"))
 
@@ -418,7 +606,9 @@ To use =pandoc= as command, It must be installed on the system.
 *** Lua Mode
 
 #+begin_src emacs-lisp
-  (use-package lua-mode)
+  (use-package lua-mode
+    :mode "\\.lua\\'"
+    :interpreter "lua")
 #+end_src
 
 *** Python mode
@@ -430,19 +620,19 @@ To use =pandoc= as command, It must be installed on the system.
     :ensure nil
     :mode ("\\.py\\'" . python-mode)
     :interpreter ("python3" . python-mode)
-    :config
-    (setq python-indent-offset 4)
-    (setq indent-tabs-mode nil)
-    (when (treesit-ready-p 'python)
+    :init
+    (when (and (fboundp 'treesit-ready-p)
+               (treesit-ready-p 'python t))
       (add-to-list 'major-mode-remap-alist
-                   '(python-mode . python-ts-mode))))
+                   '(python-mode . python-ts-mode)))
+    :custom
+    (python-indent-offset 4))
 #+end_src
 
 *** Go mode
 
 #+begin_src emacs-lisp
   (use-package go-mode
-    :ensure t
     :mode "\\.go\\'")
 #+end_src
 
@@ -450,9 +640,10 @@ To use =pandoc= as command, It must be installed on the system.
 
 #+begin_src emacs-lisp
   (use-package sly
-    :commands (sly)
-    :hook (lisp-mode . sly)
-    :config (setq inferior-lisp-program "/usr/bin/sbcl"))
+    :commands sly
+    :init
+    (setq inferior-lisp-program "ros -Q run")
+    :hook (lisp-mode . sly-editing-mode))
 #+end_src
 
 ** Org Mode
@@ -460,16 +651,22 @@ To use =pandoc= as command, It must be installed on the system.
 *** Block Indentation
 
 #+begin_src emacs-lisp
-  (require 'org-tempo)
+  (with-eval-after-load 'org
+    (require 'org-tempo))
 #+end_src
 
-*** Org Bullets
+*** Org Modern
+
+Modernize the appearance of Org documents while retaining the original
+heading symbols and =org-indent-mode=. Org Modern does not decorate block
+fringes when Org Indent is enabled.
 
 #+begin_src emacs-lisp
-  (use-package org-bullets
+  (use-package org-modern
+    :hook (org-mode . org-modern-mode)
     :custom
-    (org-bullets-bullet-list '("▶" "▷" "◆" "◇" "▪" "▪" "▪")))
-  (add-hook 'org-mode-hook (lambda () (org-bullets-mode 1)))
+    (org-modern-star 'replace)
+    (org-modern-replace-stars '("▶" "▷" "◆" "◇" "▪" "▪" "▪")))
 #+end_src
 
 ** Centered Window Mode
@@ -477,7 +674,8 @@ To use =pandoc= as command, It must be installed on the system.
 Centralize windows.
 
 #+begin_src emacs-lisp
-  (use-package centered-window :ensure t)
+  (use-package centered-window
+    :commands centered-window-mode)
 #+end_src
 
 ** Visual-replace
@@ -494,29 +692,129 @@ Centralize windows.
 
 #+begin_src emacs-lisp
   (use-package rainbow-delimiters
-    :hook ((prog-mode . rainbow-delimiters-mode)
-           ;; (emacs-lisp-mode . rainbow-delimiters-mode)
-           ))
+    :hook (prog-mode . rainbow-delimiters-mode))
 #+end_src
 
 ** Rainbow Mode
 
+Highlight color literals automatically in CSS, HTML and Org buffers.
+Use =M-x rainbow-mode= to enable it in other buffers when needed.
+
 #+begin_src emacs-lisp
   (use-package rainbow-mode
     :diminish
-    :hook org-mode prog-mode)
+    :hook ((css-mode css-ts-mode web-mode html-mode mhtml-mode org-mode)
+           . rainbow-mode))
+#+end_src
+
+** Eglot
+
+Use the built-in LSP client (Emacs 29 or later). Start a server manually
+with =M-x eglot= or =C-c l e=; opening a source file does not start one.
+Eglot uses native CAPF (displayed by Corfu), Xref, Eldoc and Flymake.
+Cape provides additional completion sources without replacing Eglot.
+Shut down a language server when its last managed buffer is killed.
+The event log remains enabled for troubleshooting.
+
+Install the language servers separately and make them available on =exec-path=:
+
+- C/C++: =clangd=.
+- Python: =pyright-langserver= (for example, =npm install -g pyright=).
+- Go: =gopls= (optional, if Go development requires LSP).
+
+#+begin_src emacs-lisp
+  (use-package eglot
+    :ensure nil
+    :commands eglot
+    :bind (("C-c l e" . eglot)
+           :map eglot-mode-map
+           ("C-c l r" . eglot-rename)
+           ("C-c l f" . eglot-format-buffer)
+           ("C-c l a" . eglot-code-actions)
+           ("C-c l q" . eglot-shutdown)
+           ("C-c l R" . eglot-reconnect)
+           ("C-c l d" . flymake-show-buffer-diagnostics))
+    :custom
+    (eglot-autoshutdown t)
+    :config
+    (add-to-list 'eglot-server-programs
+                 '((python-mode python-ts-mode) . ("pyright-langserver" "--stdio")))
+    (add-to-list 'eglot-server-programs
+                 '((c-mode c-ts-mode c++-mode c++-ts-mode) . ("clangd")))
+    (add-to-list 'eglot-server-programs
+                 '((go-mode go-ts-mode) . ("gopls"))))
+#+end_src
+
+| Key     | Command                         | Action                      |
+|---------+---------------------------------+-----------------------------|
+| C-c l e | eglot                           | Connect to server           |
+| C-c l r | eglot-rename                    | Rename symbol               |
+| C-c l f | eglot-format-buffer             | Format buffer               |
+| C-c l a | eglot-code-actions              | Apply code actions          |
+| C-c l q | eglot-shutdown                  | Shut down server            |
+| C-c l R | eglot-reconnect                 | Reconnect to server         |
+| C-c l d | flymake-show-buffer-diagnostics | List buffer diagnostics     |
+| M-.     | xref-find-definitions           | Find definition             |
+| M-?     | xref-find-references            | Find references             |
+| M-,     | xref-go-back                    | Return to previous location |
+
+** Flymake
+
+Eglot enables and supplies Flymake diagnostics in managed buffers. Outside
+Eglot, use =M-x flymake-mode= when the major mode provides a backend.
+Flycheck is archived below rather than run as a second diagnostic engine.
+
+* Disabled Packages
+
+Historical configurations retained for reference or a future rollback.
+Every source block in this section is excluded from tangling and evaluation
+(=:tangle no :eval never=). These declarations do not install or load packages.
+To restore a package, review its dependencies and move its block to the
+active section; do not enable competing LSP clients in the same buffer.
+
+** Slime
+
+External file.
+
+#+begin_src emacs-lisp :tangle no :eval never
+;(setq inferior-lisp-program "/usr/bin/sbcl")
+;(add-to-list 'load-path "/usr/share/emacs/site-lisp/slime/")
+;(require 'slime)
+;(slime-setup)
+#+end_src
+
+** Projectile
+
+#+begin_src emacs-lisp :tangle no :eval never
+;(use-package projectile
+;  :diminish projectile-mode
+;  :config
+;  (projectile-mode))
+#+end_src
+
+** Org Bullets
+
+#+begin_src emacs-lisp :tangle no :eval never
+  (use-package org-bullets
+    :custom
+    (org-bullets-bullet-list '("▶" "▷" "◆" "◇" "▪" "▪" "▪")))
+  (add-hook 'org-mode-hook (lambda () (org-bullets-mode 1)))
 #+end_src
 
 ** Flycheck
 
-#+begin_src emacs-lisp
+#+begin_src emacs-lisp :tangle no :eval never
   (use-package flycheck
     :init (global-flycheck-mode))
 #+end_src
 
 ** LSP Mode
 
-#+begin_src emacs-lisp
+Original LSP Mode and lsp-pyright declarations, retained unchanged for
+reference. If restored, review the current Pyright variable and set the
+LSP keymap prefix before loading lsp-mode.
+
+#+begin_src emacs-lisp :tangle no :eval never
   (use-package lsp-mode
     ;; :hook ((c-mode . lsp)
     ;;        (python-mode . lsp))
@@ -535,37 +833,60 @@ Centralize windows.
 
 ** LSP UI
 
-#+begin_src emacs-lisp
+#+begin_src emacs-lisp :tangle no :eval never
   (use-package lsp-ui
     :commands lsp-ui-mode
     :after lsp-mode
     :hook (lsp-mode . lsp-ui-mode))
 #+end_src
 
-- Display warning messages and erros in the buffer (/sideline/).
+- Display warning messages and errors in the buffer (/sideline/).
 - Symbol Browser: ~lsp-ui-imenu~.
 - Reference Finder: ~lsp-ui-peek-find-references~.
 - Definition Finder: ~lsp-ui-peek-find-definitions~.
 - List of errors and warnings: ~lsp-ui-flycheck~.
 
-* Disabled Packages
+** LSP Treemacs
 
-** Slime
+Former optional Treemacs integration for LSP Mode.
 
-External file.
-
-#+begin_src emacs-lisp
-;(setq inferior-lisp-program "/usr/bin/sbcl")
-;(add-to-list 'load-path "/usr/share/emacs/site-lisp/slime/")
-;(require 'slime)
-;(slime-setup)
+#+begin_src emacs-lisp :tangle no :eval never
+  ;; (use-package lsp-treemacs
+  ;;   :after (lsp-mode treemacs)
+  ;;   :ensure t
+  ;;   :config
+  ;;   ;; Opções adicionais (customizáveis)
+  ;;   (setq lsp-treemacs-error-list-current-project t)
+  ;;   (setq lsp-treemacs-sync-mode t))
 #+end_src
 
-** Projectile
+Add some interesting links:
 
-#+begin_src emacs-lisp
-;(use-package projectile
-;  :diminish projectile-mode
-;  :config
-;  (projectile-mode))
+- Errors: =M-x lsp-treemacs-errors-list=
+- Symbols: =M-x lsp-treemacs-symbols=
+- References: =M-x lsp-treemacs-references=
+
+** Company
+
+#+begin_src emacs-lisp :tangle no :eval never
+  (use-package company
+    :diminish
+    ;; Preserve global completion without an arbitrary idle timer.
+    :hook (after-init . global-company-mode)
+    :custom
+    (company-begin-commands '(self-insert-command))
+    (company-idle-delay 0.1)
+    (company-minimum-prefix-length 2)
+    (company-show-numbers t)
+    (company-tooltip-align-annotations t)
+    (company-require-match nil)
+    :bind
+    (:map company-active-map
+          ("TAB" . nil)
+          ("<tab>" . nil)
+          ("RET" . company-complete-selection)))
+
+  (use-package company-box
+    :diminish
+    :hook (company-mode . company-box-mode))
 #+end_src

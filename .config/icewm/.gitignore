@@ -1,0 +1,11 @@
+# Ignore everything
+/*
+
+# Track configuration files
+!/.gitignore
+!/preferences
+!/keys
+!/toolbar
+!/menu
+!/startup
+!/winoptions
