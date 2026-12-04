@@ -1,4 +1,10 @@
 # REVIEW
+# Rlwrap
+alias rlsbcl='rlwrap sbcl --noinform'
+alias rlguile='rlwrap guile'
+
+# alias ed='rlwrap ed -E -p "* "'
+
 # Vidir
 alias vidir='VISUAL=nvim vidir'
 #-----------------------------------------------------
@@ -121,15 +127,18 @@ alias eS='emacs ~/Desktop/tst/scripts'
 #-----------------------------------------------------
 
 # YAZI
-
 # To exit to the last directory in yazi
 
 function y() {
-   local tmp="$(mktemp -t "yazi-cwd.XXXXXX")" cwd
-   yazi "$@" --cwd-file="$tmp"
-   IFS= read -r -d '' cwd < "$tmp"
-   [ -n "$cwd" ] && [ "$cwd" != "$PWD" ] && builtin cd -- "$cwd"
-   rm -f -- "$tmp"
+    local tmp cwd="" rc=0
+    tmp="$(mktemp -t 'yazi-cwd.XXXXXX')" || return 1
+    command yazi "$@" --cwd-file="$tmp" || rc=$?
+    IFS= read -r -d '' cwd < "$tmp" || :
+    if [[ -d "$cwd" && "$cwd" != "$PWD" ]]; then
+        builtin cd -- "$cwd" || rc=$?
+    fi
+    command rm -f -- "$tmp"
+    return "$rc"
 }
 #-----------------------------------------------------
 
@@ -163,6 +172,17 @@ alias Fa='clear && fastfetch -c ~/.config/fastfetch/ci.jsonc'
 #-----------------------------------------------------
 
 # SPECIFIC
+
+# Yt-dlp to mp4/m4a in 720p or lower via https
+alias yt-pirate='yt-dlp -f "bv[ext=mp4][protocol=https][height<=720]\
+   +ba[ext=m4a][protocol=https]" -o "%(title)s.%(ext)s"'
+
+# Yt-dlp without video in mp4 via https
+alias yt-deaf='yt-dlp -f "ba[ext=m4a][protocol=https]" -o "%(title)s.%(ext)s"'
+
+# Numbered yt-dlp in mp4/m4a in 720p or lower via https
+alias yt-list='yt-dlp -f "bv[ext=mp4][protocol=https][height<=720]\
+   +ba[ext=m4a][protocol=https]" -o "%(playlist_index)02d-%(title)s.%(ext)s"'
 
 # To pwd
 alias p='pwd'
